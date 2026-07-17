@@ -1,0 +1,18 @@
+--- src/allocator.c
++++ src/allocator.c
+@@ -328,6 +328,7 @@
+     }
+ }
+ 
++#ifndef USE_FINE_LOCKS
+ static void coalesce_block(block_meta_t *block) {
+     if (!block) return;
+     
+@@ -357,6 +358,7 @@
+     }
+     UNLOCK_LAYOUT();
+ }
++#endif
+ 
+ static void free_internal(void *ptr) {
+     if (!ptr) {

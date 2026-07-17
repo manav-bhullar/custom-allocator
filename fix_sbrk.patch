@@ -1,0 +1,28 @@
+--- src/allocator.c
++++ src/allocator.c
+@@ -148,7 +148,7 @@
+  */
+ static block_meta_t *request_memory_from_os(size_t size) {
+     // Current program break (end of heap)
+-    LOCK_SBRK();
++    LOCK_LAYOUT();
+     void *request = sbrk(0);
+     size_t total_size = size + META_SIZE;
+     void *result = sbrk(total_size);
+-    UNLOCK_SBRK();
+     
+     if (result == (void*) -1) {
++        UNLOCK_LAYOUT();
+         return NULL; // sbrk failed
+     }
+ 
+     assert(result == request); // Ensure sbrk returned the previous break
+ 
+     block_meta_t *block = (block_meta_t *)request;
+     block->canary = CANARY_MAGIC;
+     block->size = size;
+     block->next = NULL;
+     
+-    LOCK_LAYOUT();
+     block->is_free = false; // Protected by LAYOUT lock
+     block->prev = global_tail;

@@ -1,0 +1,14 @@
+--- src/allocator.c
++++ src/allocator.c
+@@ -359,7 +359,10 @@
+         ASAN_POISON_MEMORY_REGION((char *)(block + 1) + sizeof(free_meta_t), poison_size);
+     }
+     
++#ifndef USE_FINE_LOCKS
+     coalesce_block(block);
++#else
++    add_to_bin(block);
++#endif
+ }
+ 
+ static void *calloc_internal(size_t nelem, size_t elsize) {

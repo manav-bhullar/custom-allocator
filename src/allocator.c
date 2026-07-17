@@ -96,12 +96,18 @@ static void add_to_bin(block_meta_t *block) {
         old_head_fm->prev_free = block;
     }
     bins[idx] = block;
+    block->is_free = true;
     UNLOCK_BIN(idx);
 }
 
-static void remove_from_bin(block_meta_t *block) {
+static bool try_remove_from_bin(block_meta_t *block) {
     int idx = get_bin_index(block->size);
     LOCK_BIN(idx);
+    if (!block->is_free) {
+        UNLOCK_BIN(idx);
+        return false;
+    }
+    block->is_free = false;
     free_meta_t *fm = (free_meta_t *)(block + 1);
     
     if (fm->prev_free) {
@@ -116,6 +122,7 @@ static void remove_from_bin(block_meta_t *block) {
         next_fm->prev_free = fm->prev_free;
     }
     UNLOCK_BIN(idx);
+    return true;
 }
 
 /**
@@ -141,7 +148,7 @@ static void remove_from_bin(block_meta_t *block) {
  */
 static block_meta_t *request_memory_from_os(size_t size) {
     // Current program break (end of heap)
-    LOCK_SBRK();
+    LOCK_LAYOUT();
     void *request = sbrk(0);
     size_t total_size = size + META_SIZE;
     void *result = sbrk(total_size);
@@ -156,10 +163,10 @@ static block_meta_t *request_memory_from_os(size_t size) {
     block_meta_t *block = (block_meta_t *)request;
     block->canary = CANARY_MAGIC;
     block->size = size;
-    block->is_free = false;
     block->next = NULL;
     
     LOCK_LAYOUT();
+    block->is_free = false; // Protected by LAYOUT lock
     block->prev = global_tail;
     if (global_tail) {
         global_tail->next = block;
@@ -201,6 +208,7 @@ static block_meta_t *find_and_remove_free_block(size_t size) {
                     free_meta_t *next_fm = (free_meta_t *)(fm->next_free + 1);
                     next_fm->prev_free = fm->prev_free;
                 }
+                current->is_free = false; // Protected by BIN lock
                 UNLOCK_BIN(i);
                 return current;
             }
@@ -249,7 +257,6 @@ static void split_block(block_meta_t *block, size_t size) {
     
     new_block->canary = CANARY_MAGIC;
     new_block->size = block->size - size - META_SIZE;
-    new_block->is_free = true;
     new_block->next = block->next;
     new_block->prev = block;
     
@@ -277,7 +284,7 @@ static void *malloc_internal(size_t size) {
     // Attempt to find an existing free block first
     block_meta_t *block = find_and_remove_free_block(size);
     if (block) {
-        block->is_free = false;
+        
         split_block(block, size);
     } else {
         // If no free block found, request memory from the OS
@@ -322,6 +329,7 @@ static void check_canary(block_meta_t *block) {
     }
 }
 
+#ifndef USE_FINE_LOCKS
 static void coalesce_block(block_meta_t *block) {
     if (!block) return;
     
@@ -330,33 +338,36 @@ static void coalesce_block(block_meta_t *block) {
     LOCK_LAYOUT();
     // Coalesce with next block if free
     if (block->next && block->next->is_free) {
-        remove_from_bin(block->next);
-        block->size += META_SIZE + block->next->size;
-        block->next = block->next->next;
-        if (block->next) {
-            block->next->prev = block;
-        } else {
-            global_tail = block; // Update global tail
+        if (try_remove_from_bin(block->next)) {
+            block->size += META_SIZE + block->next->size;
+            block->next = block->next->next;
+            if (block->next) {
+                block->next->prev = block;
+            } else {
+                global_tail = block; // Update global tail
+            }
         }
     }
     
     // Coalesce with previous block if free
     if (block->prev && block->prev->is_free) {
-        remove_from_bin(block->prev);
-        block->prev->size += META_SIZE + block->size;
-        block->prev->next = block->next;
-        if (block->next) {
-            block->next->prev = block->prev;
-        } else {
-            global_tail = block->prev; // Update global tail
+        if (try_remove_from_bin(block->prev)) {
+            block->prev->size += META_SIZE + block->size;
+            block->prev->next = block->next;
+            if (block->next) {
+                block->next->prev = block->prev;
+            } else {
+                global_tail = block->prev; // Update global tail
+            }
+            block = block->prev; // block is now the merged previous block
         }
-        block = block->prev; // block is now the merged previous block
     }
     UNLOCK_LAYOUT();
     
     // Finally, add the coalesced block back to the appropriate bin
     add_to_bin(block);
 }
+#endif
 
 static void free_internal(void *ptr) {
     if (!ptr) {
@@ -375,7 +386,7 @@ static void free_internal(void *ptr) {
         assert(block->is_free == false);
     }
     
-    block->is_free = true;
+    
     
     // Poison the user region so ASan catches use-after-free.
     // We leave the first sizeof(free_meta_t) bytes unpoisoned because 
@@ -385,7 +396,11 @@ static void free_internal(void *ptr) {
         ASAN_POISON_MEMORY_REGION((char *)(block + 1) + sizeof(free_meta_t), poison_size);
     }
     
+#ifndef USE_FINE_LOCKS
     coalesce_block(block);
+#else
+    add_to_bin(block);
+#endif
 }
 
 static void *calloc_internal(size_t nelem, size_t elsize) {
@@ -443,18 +458,19 @@ static void *realloc_internal(void *ptr, size_t size) {
     if (block->next && block->next->is_free && 
         (block->size + META_SIZE + block->next->size) >= aligned_size) {
         
-        remove_from_bin(block->next);
-        block->size += META_SIZE + block->next->size;
-        block->next = block->next->next;
-        if (block->next) {
-            block->next->prev = block;
-        } else {
-            global_tail = block;
+        if (try_remove_from_bin(block->next)) {
+            block->size += META_SIZE + block->next->size;
+            block->next = block->next->next;
+            if (block->next) {
+                block->next->prev = block;
+            } else {
+                global_tail = block;
+            }
+            UNLOCK_LAYOUT();
+            
+            split_block(block, aligned_size);
+            return ptr;
         }
-        UNLOCK_LAYOUT();
-        
-        split_block(block, aligned_size);
-        return ptr;
     }
     UNLOCK_LAYOUT();
     

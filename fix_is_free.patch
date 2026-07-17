@@ -1,0 +1,26 @@
+--- src/allocator.c
++++ src/allocator.c
+@@ -46,6 +46,7 @@
+         old_head_fm->prev_free = block;
+     }
+     bins[idx] = block;
++    block->is_free = true;
+     UNLOCK_BIN(idx);
+ }
+ 
+@@ -249,7 +250,6 @@
+     new_block->size = block->size - size - META_SIZE;
+     new_block->next = block->next;
+     new_block->prev = block;
+-    new_block->is_free = true; // Protected by LAYOUT lock
+     
+     if (new_block->next) {
+         new_block->next->prev = new_block;
+@@ -325,7 +325,6 @@
+     check_canary(block);
+     
+     LOCK_LAYOUT();
+-    block->is_free = true; // Protected by LAYOUT lock
+     // Coalesce with next block if free
+     if (block->next && block->next->is_free) {
+         if (try_remove_from_bin(block->next)) {

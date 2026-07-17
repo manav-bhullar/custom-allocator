@@ -1,0 +1,102 @@
+--- src/allocator.c
++++ src/allocator.c
+@@ -50,11 +50,14 @@
+     UNLOCK_BIN(idx);
+ }
+ 
+-static void remove_from_bin(block_meta_t *block) {
++static bool try_remove_from_bin(block_meta_t *block) {
+     int idx = get_bin_index(block->size);
+     LOCK_BIN(idx);
+     if (!block->is_free) {
+         UNLOCK_BIN(idx);
+-        return;
++        return false;
+     }
++    block->is_free = false;
+     free_meta_t *fm = (free_meta_t *)(block + 1);
+     
+@@ -69,6 +72,7 @@
+         next_fm->prev_free = fm->prev_free;
+     }
+     UNLOCK_BIN(idx);
++    return true;
+ }
+ 
+ /**
+@@ -328,15 +332,16 @@
+     LOCK_LAYOUT();
+     block->is_free = true; // Protected by LAYOUT lock
+     // Coalesce with next block if free
+     if (block->next && block->next->is_free) {
+-        remove_from_bin(block->next);
+-        block->size += META_SIZE + block->next->size;
+-        block->next = block->next->next;
+-        if (block->next) {
+-            block->next->prev = block;
+-        } else {
+-            global_tail = block; // Update global tail
++        if (try_remove_from_bin(block->next)) {
++            block->size += META_SIZE + block->next->size;
++            block->next = block->next->next;
++            if (block->next) {
++                block->next->prev = block;
++            } else {
++                global_tail = block; // Update global tail
++            }
+         }
+     }
+     
+     // Coalesce with previous block if free
+     if (block->prev && block->prev->is_free) {
+-        remove_from_bin(block->prev);
+-        block->prev->size += META_SIZE + block->size;
+-        block->prev->next = block->next;
+-        if (block->next) {
+-            block->next->prev = block->prev;
+-        } else {
+-            global_tail = block->prev; // Update global tail
+-        }
+-        block = block->prev; // block is now the merged previous block
++        if (try_remove_from_bin(block->prev)) {
++            block->prev->size += META_SIZE + block->size;
++            block->prev->next = block->next;
++            if (block->next) {
++                block->next->prev = block->prev;
++            } else {
++                global_tail = block->prev; // Update global tail
++            }
++            block = block->prev; // block is now the merged previous block
++        }
+     }
+     UNLOCK_LAYOUT();
+@@ -444,14 +449,15 @@
+     LOCK_LAYOUT();
+     if (block->next && block->next->is_free && 
+         (block->size + META_SIZE + block->next->size) >= aligned_size) {
+         
+-        remove_from_bin(block->next);
+-        block->size += META_SIZE + block->next->size;
+-        block->next = block->next->next;
+-        if (block->next) {
+-            block->next->prev = block;
+-        } else {
+-            global_tail = block;
++        if (try_remove_from_bin(block->next)) {
++            block->size += META_SIZE + block->next->size;
++            block->next = block->next->next;
++            if (block->next) {
++                block->next->prev = block;
++            } else {
++                global_tail = block;
++            }
++            UNLOCK_LAYOUT();
++            split_block(block, aligned_size);
++            return ptr;
+         }
+-        UNLOCK_LAYOUT();
+-        
+-        split_block(block, aligned_size);
+-        return ptr;
+     }
+     UNLOCK_LAYOUT();
