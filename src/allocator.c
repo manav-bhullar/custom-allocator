@@ -98,6 +98,45 @@ static block_meta_t *get_block_ptr(void *ptr) {
     return (block_meta_t *)ptr - 1;
 }
 
+/**
+ * split_block
+ * 
+ * Purpose:
+ * When a free block is found that is significantly larger than the requested 
+ * size, we split it into two blocks. The first block is allocated to the user,
+ * and the second block remains free to satisfy future allocations.
+ * 
+ * Complexity:
+ * O(1) - mere pointer arithmetic and linked list insertion.
+ * 
+ * Tradeoffs:
+ * Splitting reduces internal fragmentation at the cost of slightly increasing 
+ * the number of blocks (and thus metadata overhead) in the list.
+ */
+static void split_block(block_meta_t *block, size_t size) {
+    // Check if the remaining space is large enough to hold metadata + minimal data
+    if (block->size <= size + META_SIZE) {
+        return;
+    }
+    
+    // Create new block immediately after the requested size
+    block_meta_t *new_block = (block_meta_t *)((uint8_t *)(block + 1) + size);
+    
+    new_block->size = block->size - size - META_SIZE;
+    new_block->is_free = true;
+    new_block->next = block->next;
+    new_block->prev = block;
+    
+    if (new_block->next) {
+        new_block->next->prev = new_block;
+    } else {
+        global_tail = new_block; // Update global tail if we split the last block
+    }
+    
+    block->next = new_block;
+    block->size = size;
+}
+
 void *my_malloc(size_t size) {
     if (size == 0) return NULL;
     
@@ -105,6 +144,7 @@ void *my_malloc(size_t size) {
     block_meta_t *block = find_free_block(size);
     if (block) {
         block->is_free = false;
+        split_block(block, size);
     } else {
         // If no free block found, request memory from the OS
         block = request_memory_from_os(size);
