@@ -2,8 +2,13 @@
 #include <unistd.h>
 #include <assert.h>
 #include <stdint.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+
+// Coarse global lock
+static pthread_mutex_t global_malloc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Global variables for the physical heap list
 static block_meta_t *global_base = NULL;
@@ -195,7 +200,7 @@ static void split_block(block_meta_t *block, size_t size) {
     add_to_bin(new_block); // The new block is free, add it to bins
 }
 
-void *my_malloc(size_t size) {
+static void *malloc_internal(size_t size) {
     if (size == 0) return NULL;
     
     size = ALIGN(size);
@@ -267,7 +272,7 @@ static void coalesce_block(block_meta_t *block) {
     add_to_bin(block);
 }
 
-void my_free(void *ptr) {
+static void free_internal(void *ptr) {
     if (!ptr) {
         return;
     }
@@ -280,7 +285,7 @@ void my_free(void *ptr) {
     coalesce_block(block);
 }
 
-void *my_calloc(size_t nelem, size_t elsize) {
+static void *calloc_internal(size_t nelem, size_t elsize) {
     if (nelem == 0 || elsize == 0) return NULL;
     
     // Check for overflow
@@ -289,7 +294,7 @@ void *my_calloc(size_t nelem, size_t elsize) {
     }
     
     size_t total_size = nelem * elsize;
-    void *ptr = my_malloc(total_size);
+    void *ptr = malloc_internal(total_size);
     if (ptr) {
         memset(ptr, 0, total_size); // calloc zero-initializes memory
     }
@@ -297,7 +302,7 @@ void *my_calloc(size_t nelem, size_t elsize) {
 }
 
 /**
- * my_realloc
+ * realloc_internal
  * 
  * Purpose:
  * Resizes an existing allocation. 
@@ -309,13 +314,13 @@ void *my_calloc(size_t nelem, size_t elsize) {
  * 4. Checks if adjacent next block is free and coalescing provides enough space (in-place expansion).
  * 5. Otherwise, allocates new memory, copies data, and frees old block.
  */
-void *my_realloc(void *ptr, size_t size) {
+static void *realloc_internal(void *ptr, size_t size) {
     if (!ptr) {
-        return my_malloc(size);
+        return malloc_internal(size);
     }
     
     if (size == 0) {
-        my_free(ptr);
+        free_internal(ptr);
         return NULL;
     }
     
@@ -346,13 +351,44 @@ void *my_realloc(void *ptr, size_t size) {
     }
     
     // 3. Must allocate new block, copy data, and free old block
-    void *new_ptr = my_malloc(size);
+    void *new_ptr = malloc_internal(size);
     if (!new_ptr) {
         return NULL;
     }
     
     memcpy(new_ptr, ptr, block->size); // We only copy up to old size
-    my_free(ptr);
+    free_internal(ptr);
     
+    return new_ptr;
+}
+
+// -----------------------------------------------------------------------------
+// Public Thread-Safe API
+// -----------------------------------------------------------------------------
+
+void *my_malloc(size_t size) {
+    pthread_mutex_lock(&global_malloc_lock);
+    void *ptr = malloc_internal(size);
+    pthread_mutex_unlock(&global_malloc_lock);
+    return ptr;
+}
+
+void my_free(void *ptr) {
+    pthread_mutex_lock(&global_malloc_lock);
+    free_internal(ptr);
+    pthread_mutex_unlock(&global_malloc_lock);
+}
+
+void *my_calloc(size_t nelem, size_t elsize) {
+    pthread_mutex_lock(&global_malloc_lock);
+    void *ptr = calloc_internal(nelem, elsize);
+    pthread_mutex_unlock(&global_malloc_lock);
+    return ptr;
+}
+
+void *my_realloc(void *ptr, size_t size) {
+    pthread_mutex_lock(&global_malloc_lock);
+    void *new_ptr = realloc_internal(ptr, size);
+    pthread_mutex_unlock(&global_malloc_lock);
     return new_ptr;
 }
