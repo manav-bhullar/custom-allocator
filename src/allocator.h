@@ -32,8 +32,10 @@ typedef struct block_meta {
 // Align metadata size to 16 bytes for general alignment rules
 #define META_SIZE ALIGN(sizeof(block_meta_t))
 
-// Core API declarations (to be implemented over the phases)
+// Core API declarations
 void *my_malloc(size_t size);
 void my_free(void *ptr);
+void *my_calloc(size_t nelem, size_t elsize);
+void *my_realloc(void *ptr, size_t size);
 
 #endif // ALLOCATOR_H

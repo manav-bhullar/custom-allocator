@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 // Global variables for the heap list
 static block_meta_t *global_base = NULL;
@@ -210,4 +211,80 @@ void my_free(void *ptr) {
     block->is_free = true;
     
     coalesce_block(block);
+}
+
+void *my_calloc(size_t nelem, size_t elsize) {
+    if (nelem == 0 || elsize == 0) return NULL;
+    
+    // Check for overflow
+    if (nelem > SIZE_MAX / elsize) {
+        return NULL; // Overflow would occur
+    }
+    
+    size_t total_size = nelem * elsize;
+    void *ptr = my_malloc(total_size);
+    if (ptr) {
+        memset(ptr, 0, total_size); // calloc zero-initializes memory
+    }
+    return ptr;
+}
+
+/**
+ * my_realloc
+ * 
+ * Purpose:
+ * Resizes an existing allocation. 
+ * 
+ * Strategy:
+ * 1. If ptr is NULL, behaves like malloc(size).
+ * 2. If size is 0, behaves like free(ptr) and returns NULL.
+ * 3. Checks if current block is large enough (possibly splitting).
+ * 4. Checks if adjacent next block is free and coalescing provides enough space (in-place expansion).
+ * 5. Otherwise, allocates new memory, copies data, and frees old block.
+ */
+void *my_realloc(void *ptr, size_t size) {
+    if (!ptr) {
+        return my_malloc(size);
+    }
+    
+    if (size == 0) {
+        my_free(ptr);
+        return NULL;
+    }
+    
+    block_meta_t *block = get_block_ptr(ptr);
+    size_t aligned_size = ALIGN(size);
+    
+    // 1. Current block is large enough
+    if (block->size >= aligned_size) {
+        split_block(block, aligned_size);
+        return ptr;
+    }
+    
+    // 2. Try in-place expansion by absorbing the next free block
+    if (block->next && block->next->is_free && 
+        (block->size + META_SIZE + block->next->size) >= aligned_size) {
+        
+        block->size += META_SIZE + block->next->size;
+        block->next = block->next->next;
+        if (block->next) {
+            block->next->prev = block;
+        } else {
+            global_tail = block;
+        }
+        
+        split_block(block, aligned_size);
+        return ptr;
+    }
+    
+    // 3. Must allocate new block, copy data, and free old block
+    void *new_ptr = my_malloc(size);
+    if (!new_ptr) {
+        return NULL;
+    }
+    
+    memcpy(new_ptr, ptr, block->size); // We only copy up to old size
+    my_free(ptr);
+    
+    return new_ptr;
 }
