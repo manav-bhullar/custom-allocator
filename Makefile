@@ -19,11 +19,18 @@ test_basic: $(TEST_DIR)/test_basic.c $(OBJS)
 test_stress: $(TEST_DIR)/test_stress.c $(OBJS)
 	$(CC) $(CFLAGS) $^ -o $@
 
+test_bugs: $(TEST_DIR)/test_bugs.c $(SRCS)
+	$(CC) $(CFLAGS) -fsanitize=address $^ -o $@
+
 test: test_basic
 	./test_basic
 
 stress: test_stress
 	./test_stress
 
+bugs: test_bugs
+	# We expect these to crash, so we don't run them as part of standard tests
+	# Run manually: ./test_bugs df OR ./test_bugs uaf
+
 clean:
-	rm -f $(OBJS) test_basic test_stress
+	rm -f $(OBJS) test_basic test_stress test_bugs

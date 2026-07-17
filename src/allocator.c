@@ -7,6 +7,21 @@
 #include <string.h>
 #include <pthread.h>
 
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define ASAN_ENABLED 1
+#  endif
+#elif defined(__SANITIZE_ADDRESS__)
+#  define ASAN_ENABLED 1
+#endif
+
+#ifdef ASAN_ENABLED
+#include <sanitizer/asan_interface.h>
+#else
+#define ASAN_POISON_MEMORY_REGION(addr, size)
+#define ASAN_UNPOISON_MEMORY_REGION(addr, size)
+#endif
+
 #ifdef USE_FINE_LOCKS
 // Fine-grained locks
 static pthread_mutex_t bin_locks[10] = {
@@ -270,6 +285,9 @@ static void *malloc_internal(size_t size) {
         }
     }
     
+    // Unpoison the entire user area so the user can use it
+    ASAN_UNPOISON_MEMORY_REGION((block + 1), block->size);
+    
     // Return pointer to the memory region immediately following the header
     return (void *)(block + 1);
 }
@@ -329,8 +347,22 @@ static void free_internal(void *ptr) {
     
     // Retrieve metadata and mark as free
     block_meta_t *block = get_block_ptr(ptr);
-    assert(block->is_free == false); // Basic double-free detection mechanism
+    
+    // Explicit double-free detection
+    if (block->is_free) {
+        fprintf(stderr, "FATAL: Double-free detected on pointer %p\n", ptr);
+        assert(block->is_free == false);
+    }
+    
     block->is_free = true;
+    
+    // Poison the user region so ASan catches use-after-free.
+    // We leave the first sizeof(free_meta_t) bytes unpoisoned because 
+    // our free lists use that space to store pointers.
+    size_t poison_size = block->size - sizeof(free_meta_t);
+    if (poison_size > 0) {
+        ASAN_POISON_MEMORY_REGION((char *)(block + 1) + sizeof(free_meta_t), poison_size);
+    }
     
     coalesce_block(block);
 }
