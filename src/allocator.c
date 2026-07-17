@@ -157,6 +157,46 @@ void *my_malloc(size_t size) {
     return (void *)(block + 1);
 }
 
+/**
+ * coalesce_block
+ * 
+ * Purpose:
+ * Merges adjacent free blocks in the heap into a single larger block. 
+ * This mitigates external fragmentation.
+ * 
+ * Complexity:
+ * O(1) time because we maintain doubly-linked pointers to neighbors.
+ * 
+ * Tradeoffs:
+ * Coalescing eagerly on every free() keeps the heap as unfragmented as possible 
+ * but adds slight overhead to every my_free() call compared to deferred coalescing.
+ */
+static void coalesce_block(block_meta_t *block) {
+    if (!block) return;
+    
+    // Coalesce with next block if free
+    if (block->next && block->next->is_free) {
+        block->size += META_SIZE + block->next->size;
+        block->next = block->next->next;
+        if (block->next) {
+            block->next->prev = block;
+        } else {
+            global_tail = block; // Update global tail
+        }
+    }
+    
+    // Coalesce with previous block if free
+    if (block->prev && block->prev->is_free) {
+        block->prev->size += META_SIZE + block->size;
+        block->prev->next = block->next;
+        if (block->next) {
+            block->next->prev = block->prev;
+        } else {
+            global_tail = block->prev; // Update global tail
+        }
+    }
+}
+
 void my_free(void *ptr) {
     if (!ptr) {
         return;
@@ -166,4 +206,6 @@ void my_free(void *ptr) {
     block_meta_t *block = get_block_ptr(ptr);
     assert(block->is_free == false); // Basic double-free detection mechanism
     block->is_free = true;
+    
+    coalesce_block(block);
 }
