@@ -140,6 +140,8 @@ static void split_block(block_meta_t *block, size_t size) {
 void *my_malloc(size_t size) {
     if (size == 0) return NULL;
     
+    size = ALIGN(size);
+    
     // Attempt to find an existing free block first
     block_meta_t *block = find_free_block(size);
     if (block) {

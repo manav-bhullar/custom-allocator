@@ -25,8 +25,12 @@ typedef struct block_meta {
     struct block_meta *prev;    // Previous block in the heap (logical sequence)
 } block_meta_t;
 
+// Alignment requirement (16 bytes for modern architectures)
+#define ALIGNMENT 16
+#define ALIGN(size) (((size) + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1))
+
 // Align metadata size to 16 bytes for general alignment rules
-#define META_SIZE sizeof(block_meta_t)
+#define META_SIZE ALIGN(sizeof(block_meta_t))
 
 // Core API declarations (to be implemented over the phases)
 void *my_malloc(size_t size);
