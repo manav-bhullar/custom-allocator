@@ -1,0 +1,12 @@
+[
+  {
+    "directory": "/Users/manav/Library/CloudStorage/OneDrive-MSFT/Codes/Custom Memory Allocator/custom-allocator",
+    "command": "clang -Wall -Wextra -Wpedantic -Werror -g -Wno-deprecated-declarations -std=c11 tests/test_bugs.c src/allocator.c -o test_bugs",
+    "file": "tests/test_bugs.c"
+  },
+  {
+    "directory": "/Users/manav/Library/CloudStorage/OneDrive-MSFT/Codes/Custom Memory Allocator/custom-allocator",
+    "command": "clang -Wall -Wextra -Wpedantic -Werror -g -Wno-deprecated-declarations -std=c11 src/allocator.c -o allocator.o",
+    "file": "src/allocator.c"
+  }
+]
