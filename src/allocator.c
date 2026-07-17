@@ -63,14 +63,54 @@ static block_meta_t *request_memory_from_os(size_t size) {
     return block;
 }
 
-// Stubs to allow compilation for step 1
+/**
+ * find_free_block
+ * 
+ * Purpose:
+ * Scans the global list of allocated/free blocks to find the first block 
+ * that is marked as free and is large enough to satisfy the requested size.
+ * 
+ * Complexity:
+ * O(n) where n is the total number of blocks in the heap.
+ * 
+ * Tradeoffs:
+ * First-fit is faster than best-fit on average because it stops searching 
+ * immediately, but can lead to worse fragmentation over time.
+ */
+static block_meta_t *find_free_block(size_t size) {
+    block_meta_t *current = global_base;
+    while (current) {
+        if (current->is_free && current->size >= size) {
+            return current;
+        }
+        current = current->next;
+    }
+    return NULL;
+}
+
+/**
+ * get_block_ptr
+ * 
+ * Purpose:
+ * Given a user pointer, returns the pointer to its metadata header.
+ */
+static block_meta_t *get_block_ptr(void *ptr) {
+    return (block_meta_t *)ptr - 1;
+}
+
 void *my_malloc(size_t size) {
     if (size == 0) return NULL;
     
-    // For now, always request from OS (First-fit logic comes in step 2)
-    block_meta_t *block = request_memory_from_os(size);
-    if (!block) {
-        return NULL;
+    // Attempt to find an existing free block first
+    block_meta_t *block = find_free_block(size);
+    if (block) {
+        block->is_free = false;
+    } else {
+        // If no free block found, request memory from the OS
+        block = request_memory_from_os(size);
+        if (!block) {
+            return NULL;
+        }
     }
     
     // Return pointer to the memory region immediately following the header
@@ -78,6 +118,12 @@ void *my_malloc(size_t size) {
 }
 
 void my_free(void *ptr) {
-    (void)ptr;
-    // Stubbed until step 2
+    if (!ptr) {
+        return;
+    }
+    
+    // Retrieve metadata and mark as free
+    block_meta_t *block = get_block_ptr(ptr);
+    assert(block->is_free == false); // Basic double-free detection mechanism
+    block->is_free = true;
 }
