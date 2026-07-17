@@ -1,0 +1,9 @@
+*.o
+*.a
+*.dylib
+*.dSYM
+test_basic
+test_stress
+test_bugs
+bench_allocator
+bench_glibc
