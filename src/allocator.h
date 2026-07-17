@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
+
+#define CANARY_MAGIC 0xDEADC0DEBEEFCAFEULL
 
 /**
  * struct block_meta
@@ -19,6 +22,7 @@
  * (on 64-bit systems) but makes backward coalescing O(1) instead of O(N).
  */
 typedef struct block_meta {
+    uint64_t canary;            // Magic value to detect metadata corruption
     size_t size;                // Size of the user data area
     bool is_free;               // True if the block is free
     struct block_meta *next;    // Next block in the heap (logical sequence)

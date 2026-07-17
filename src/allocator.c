@@ -154,6 +154,7 @@ static block_meta_t *request_memory_from_os(size_t size) {
     assert(result == request); // Ensure sbrk returned the previous break
 
     block_meta_t *block = (block_meta_t *)request;
+    block->canary = CANARY_MAGIC;
     block->size = size;
     block->is_free = false;
     block->next = NULL;
@@ -246,6 +247,7 @@ static void split_block(block_meta_t *block, size_t size) {
     // Create new block immediately after the requested size
     block_meta_t *new_block = (block_meta_t *)((uint8_t *)(block + 1) + size);
     
+    new_block->canary = CANARY_MAGIC;
     new_block->size = block->size - size - META_SIZE;
     new_block->is_free = true;
     new_block->next = block->next;
@@ -306,8 +308,24 @@ static void *malloc_internal(size_t size) {
  * Coalescing eagerly on every free() keeps the heap as unfragmented as possible 
  * but adds slight overhead to every my_free() call compared to deferred coalescing.
  */
+/**
+ * check_canary
+ * 
+ * Purpose:
+ * Validates the magic value embedded in the block header. If this value
+ * is corrupted, it indicates a heap buffer overflow (underflow) or wild pointer write.
+ */
+static void check_canary(block_meta_t *block) {
+    if (block->canary != CANARY_MAGIC) {
+        fprintf(stderr, "FATAL: Heap metadata corruption detected (invalid canary) on block %p!\n", (void*)block);
+        assert(block->canary == CANARY_MAGIC);
+    }
+}
+
 static void coalesce_block(block_meta_t *block) {
     if (!block) return;
+    
+    check_canary(block);
     
     LOCK_LAYOUT();
     // Coalesce with next block if free
@@ -347,6 +365,9 @@ static void free_internal(void *ptr) {
     
     // Retrieve metadata and mark as free
     block_meta_t *block = get_block_ptr(ptr);
+    
+    // Check integrity before operating on metadata
+    check_canary(block);
     
     // Explicit double-free detection
     if (block->is_free) {
@@ -407,6 +428,8 @@ static void *realloc_internal(void *ptr, size_t size) {
     }
     
     block_meta_t *block = get_block_ptr(ptr);
+    check_canary(block);
+    
     size_t aligned_size = ALIGN(size);
     
     // 1. Current block is large enough
