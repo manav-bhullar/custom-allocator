@@ -7,8 +7,40 @@
 #include <string.h>
 #include <pthread.h>
 
+#ifdef USE_FINE_LOCKS
+// Fine-grained locks
+static pthread_mutex_t bin_locks[10] = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER
+};
+static pthread_mutex_t sbrk_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t layout_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define LOCK_BIN(idx) pthread_mutex_lock(&bin_locks[idx])
+#define UNLOCK_BIN(idx) pthread_mutex_unlock(&bin_locks[idx])
+#define LOCK_LAYOUT() pthread_mutex_lock(&layout_lock)
+#define UNLOCK_LAYOUT() pthread_mutex_unlock(&layout_lock)
+#define LOCK_SBRK() pthread_mutex_lock(&sbrk_lock)
+#define UNLOCK_SBRK() pthread_mutex_unlock(&sbrk_lock)
+#define API_LOCK() do {} while(0)
+#define API_UNLOCK() do {} while(0)
+
+#else
 // Coarse global lock
 static pthread_mutex_t global_malloc_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define LOCK_BIN(idx) do {} while(0)
+#define UNLOCK_BIN(idx) do {} while(0)
+#define LOCK_LAYOUT() do {} while(0)
+#define UNLOCK_LAYOUT() do {} while(0)
+#define LOCK_SBRK() do {} while(0)
+#define UNLOCK_SBRK() do {} while(0)
+#define API_LOCK() pthread_mutex_lock(&global_malloc_lock)
+#define API_UNLOCK() pthread_mutex_unlock(&global_malloc_lock)
+
+#endif
 
 // Global variables for the physical heap list
 static block_meta_t *global_base = NULL;
@@ -40,6 +72,7 @@ static inline int get_bin_index(size_t size) {
 
 static void add_to_bin(block_meta_t *block) {
     int idx = get_bin_index(block->size);
+    LOCK_BIN(idx);
     free_meta_t *fm = (free_meta_t *)(block + 1);
     fm->next_free = bins[idx];
     fm->prev_free = NULL;
@@ -48,10 +81,12 @@ static void add_to_bin(block_meta_t *block) {
         old_head_fm->prev_free = block;
     }
     bins[idx] = block;
+    UNLOCK_BIN(idx);
 }
 
 static void remove_from_bin(block_meta_t *block) {
     int idx = get_bin_index(block->size);
+    LOCK_BIN(idx);
     free_meta_t *fm = (free_meta_t *)(block + 1);
     
     if (fm->prev_free) {
@@ -65,6 +100,7 @@ static void remove_from_bin(block_meta_t *block) {
         free_meta_t *next_fm = (free_meta_t *)(fm->next_free + 1);
         next_fm->prev_free = fm->prev_free;
     }
+    UNLOCK_BIN(idx);
 }
 
 /**
@@ -90,13 +126,12 @@ static void remove_from_bin(block_meta_t *block) {
  */
 static block_meta_t *request_memory_from_os(size_t size) {
     // Current program break (end of heap)
+    LOCK_SBRK();
     void *request = sbrk(0);
-    
-    // We request space for the metadata + the user's requested size
     size_t total_size = size + META_SIZE;
-    
-    // Attempt to move the program break
     void *result = sbrk(total_size);
+    UNLOCK_SBRK();
+    
     if (result == (void*) -1) {
         return NULL; // sbrk failed
     }
@@ -107,8 +142,9 @@ static block_meta_t *request_memory_from_os(size_t size) {
     block->size = size;
     block->is_free = false;
     block->next = NULL;
+    
+    LOCK_LAYOUT();
     block->prev = global_tail;
-
     if (global_tail) {
         global_tail->next = block;
     }
@@ -118,33 +154,44 @@ static block_meta_t *request_memory_from_os(size_t size) {
     if (global_base == NULL) {
         global_base = block;
     }
+    UNLOCK_LAYOUT();
 
     return block;
 }
 
 /**
- * find_free_block
+ * find_and_remove_free_block
  * 
  * Purpose:
- * Scans the segregated bins to find a free block. This changes the lookup
- * from O(N) to roughly O(1) by jumping directly to the appropriate size class.
- * 
- * Tradeoffs:
- * Bins reduce search time but may slightly increase fragmentation compared 
- * to a pure best-fit scan, though it acts like first-fit within the bin.
+ * Atomically finds and removes a suitable free block from the bins.
  */
-static block_meta_t *find_free_block(size_t size) {
+static block_meta_t *find_and_remove_free_block(size_t size) {
     int start_idx = get_bin_index(size);
     
     for (int i = start_idx; i < NUM_BINS; i++) {
+        LOCK_BIN(i);
         block_meta_t *current = bins[i];
         while (current) {
             if (current->size >= size) {
+                // Remove inline to avoid lock dropping race conditions
+                free_meta_t *fm = (free_meta_t *)(current + 1);
+                if (fm->prev_free) {
+                    free_meta_t *prev_fm = (free_meta_t *)(fm->prev_free + 1);
+                    prev_fm->next_free = fm->next_free;
+                } else {
+                    bins[i] = fm->next_free;
+                }
+                if (fm->next_free) {
+                    free_meta_t *next_fm = (free_meta_t *)(fm->next_free + 1);
+                    next_fm->prev_free = fm->prev_free;
+                }
+                UNLOCK_BIN(i);
                 return current;
             }
             free_meta_t *fm = (free_meta_t *)(current + 1);
             current = fm->next_free;
         }
+        UNLOCK_BIN(i);
     }
     return NULL;
 }
@@ -180,6 +227,7 @@ static void split_block(block_meta_t *block, size_t size) {
         return;
     }
     
+    LOCK_LAYOUT();
     // Create new block immediately after the requested size
     block_meta_t *new_block = (block_meta_t *)((uint8_t *)(block + 1) + size);
     
@@ -196,6 +244,7 @@ static void split_block(block_meta_t *block, size_t size) {
     
     block->next = new_block;
     block->size = size;
+    UNLOCK_LAYOUT();
     
     add_to_bin(new_block); // The new block is free, add it to bins
 }
@@ -209,9 +258,8 @@ static void *malloc_internal(size_t size) {
     }
     
     // Attempt to find an existing free block first
-    block_meta_t *block = find_free_block(size);
+    block_meta_t *block = find_and_remove_free_block(size);
     if (block) {
-        remove_from_bin(block);
         block->is_free = false;
         split_block(block, size);
     } else {
@@ -243,6 +291,7 @@ static void *malloc_internal(size_t size) {
 static void coalesce_block(block_meta_t *block) {
     if (!block) return;
     
+    LOCK_LAYOUT();
     // Coalesce with next block if free
     if (block->next && block->next->is_free) {
         remove_from_bin(block->next);
@@ -267,6 +316,7 @@ static void coalesce_block(block_meta_t *block) {
         }
         block = block->prev; // block is now the merged previous block
     }
+    UNLOCK_LAYOUT();
     
     // Finally, add the coalesced block back to the appropriate bin
     add_to_bin(block);
@@ -334,6 +384,7 @@ static void *realloc_internal(void *ptr, size_t size) {
     }
     
     // 2. Try in-place expansion by absorbing the next free block
+    LOCK_LAYOUT();
     if (block->next && block->next->is_free && 
         (block->size + META_SIZE + block->next->size) >= aligned_size) {
         
@@ -345,10 +396,12 @@ static void *realloc_internal(void *ptr, size_t size) {
         } else {
             global_tail = block;
         }
+        UNLOCK_LAYOUT();
         
         split_block(block, aligned_size);
         return ptr;
     }
+    UNLOCK_LAYOUT();
     
     // 3. Must allocate new block, copy data, and free old block
     void *new_ptr = malloc_internal(size);
@@ -367,28 +420,28 @@ static void *realloc_internal(void *ptr, size_t size) {
 // -----------------------------------------------------------------------------
 
 void *my_malloc(size_t size) {
-    pthread_mutex_lock(&global_malloc_lock);
+    API_LOCK();
     void *ptr = malloc_internal(size);
-    pthread_mutex_unlock(&global_malloc_lock);
+    API_UNLOCK();
     return ptr;
 }
 
 void my_free(void *ptr) {
-    pthread_mutex_lock(&global_malloc_lock);
+    API_LOCK();
     free_internal(ptr);
-    pthread_mutex_unlock(&global_malloc_lock);
+    API_UNLOCK();
 }
 
 void *my_calloc(size_t nelem, size_t elsize) {
-    pthread_mutex_lock(&global_malloc_lock);
+    API_LOCK();
     void *ptr = calloc_internal(nelem, elsize);
-    pthread_mutex_unlock(&global_malloc_lock);
+    API_UNLOCK();
     return ptr;
 }
 
 void *my_realloc(void *ptr, size_t size) {
-    pthread_mutex_lock(&global_malloc_lock);
+    API_LOCK();
     void *new_ptr = realloc_internal(ptr, size);
-    pthread_mutex_unlock(&global_malloc_lock);
+    API_UNLOCK();
     return new_ptr;
 }
