@@ -5,9 +5,62 @@
 #include <stdio.h>
 #include <string.h>
 
-// Global variables for the heap list
+// Global variables for the physical heap list
 static block_meta_t *global_base = NULL;
 static block_meta_t *global_tail = NULL;
+
+/* 
+ * Segregated Free Lists
+ * We use powers of 2 for size classes: 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, >4096
+ */
+#define NUM_BINS 10
+#define MIN_ALLOC_SIZE 16
+
+static block_meta_t *bins[NUM_BINS] = {NULL};
+
+// Explicit free list pointers overlaid on free user memory
+typedef struct free_meta {
+    block_meta_t *next_free;
+    block_meta_t *prev_free;
+} free_meta_t;
+
+static inline int get_bin_index(size_t size) {
+    size_t s = MIN_ALLOC_SIZE;
+    for (int i = 0; i < NUM_BINS - 1; i++) {
+        if (size <= s) return i;
+        s *= 2;
+    }
+    return NUM_BINS - 1;
+}
+
+static void add_to_bin(block_meta_t *block) {
+    int idx = get_bin_index(block->size);
+    free_meta_t *fm = (free_meta_t *)(block + 1);
+    fm->next_free = bins[idx];
+    fm->prev_free = NULL;
+    if (bins[idx]) {
+        free_meta_t *old_head_fm = (free_meta_t *)(bins[idx] + 1);
+        old_head_fm->prev_free = block;
+    }
+    bins[idx] = block;
+}
+
+static void remove_from_bin(block_meta_t *block) {
+    int idx = get_bin_index(block->size);
+    free_meta_t *fm = (free_meta_t *)(block + 1);
+    
+    if (fm->prev_free) {
+        free_meta_t *prev_fm = (free_meta_t *)(fm->prev_free + 1);
+        prev_fm->next_free = fm->next_free;
+    } else {
+        bins[idx] = fm->next_free;
+    }
+    
+    if (fm->next_free) {
+        free_meta_t *next_fm = (free_meta_t *)(fm->next_free + 1);
+        next_fm->prev_free = fm->prev_free;
+    }
+}
 
 /**
  * request_memory_from_os
@@ -68,23 +121,25 @@ static block_meta_t *request_memory_from_os(size_t size) {
  * find_free_block
  * 
  * Purpose:
- * Scans the global list of allocated/free blocks to find the first block 
- * that is marked as free and is large enough to satisfy the requested size.
- * 
- * Complexity:
- * O(n) where n is the total number of blocks in the heap.
+ * Scans the segregated bins to find a free block. This changes the lookup
+ * from O(N) to roughly O(1) by jumping directly to the appropriate size class.
  * 
  * Tradeoffs:
- * First-fit is faster than best-fit on average because it stops searching 
- * immediately, but can lead to worse fragmentation over time.
+ * Bins reduce search time but may slightly increase fragmentation compared 
+ * to a pure best-fit scan, though it acts like first-fit within the bin.
  */
 static block_meta_t *find_free_block(size_t size) {
-    block_meta_t *current = global_base;
-    while (current) {
-        if (current->is_free && current->size >= size) {
-            return current;
+    int start_idx = get_bin_index(size);
+    
+    for (int i = start_idx; i < NUM_BINS; i++) {
+        block_meta_t *current = bins[i];
+        while (current) {
+            if (current->size >= size) {
+                return current;
+            }
+            free_meta_t *fm = (free_meta_t *)(current + 1);
+            current = fm->next_free;
         }
-        current = current->next;
     }
     return NULL;
 }
@@ -136,16 +191,22 @@ static void split_block(block_meta_t *block, size_t size) {
     
     block->next = new_block;
     block->size = size;
+    
+    add_to_bin(new_block); // The new block is free, add it to bins
 }
 
 void *my_malloc(size_t size) {
     if (size == 0) return NULL;
     
     size = ALIGN(size);
+    if (size < MIN_ALLOC_SIZE) {
+        size = MIN_ALLOC_SIZE; // Ensure space for free_meta_t
+    }
     
     // Attempt to find an existing free block first
     block_meta_t *block = find_free_block(size);
     if (block) {
+        remove_from_bin(block);
         block->is_free = false;
         split_block(block, size);
     } else {
@@ -179,6 +240,7 @@ static void coalesce_block(block_meta_t *block) {
     
     // Coalesce with next block if free
     if (block->next && block->next->is_free) {
+        remove_from_bin(block->next);
         block->size += META_SIZE + block->next->size;
         block->next = block->next->next;
         if (block->next) {
@@ -190,6 +252,7 @@ static void coalesce_block(block_meta_t *block) {
     
     // Coalesce with previous block if free
     if (block->prev && block->prev->is_free) {
+        remove_from_bin(block->prev);
         block->prev->size += META_SIZE + block->size;
         block->prev->next = block->next;
         if (block->next) {
@@ -197,7 +260,11 @@ static void coalesce_block(block_meta_t *block) {
         } else {
             global_tail = block->prev; // Update global tail
         }
+        block = block->prev; // block is now the merged previous block
     }
+    
+    // Finally, add the coalesced block back to the appropriate bin
+    add_to_bin(block);
 }
 
 void my_free(void *ptr) {
@@ -265,6 +332,7 @@ void *my_realloc(void *ptr, size_t size) {
     if (block->next && block->next->is_free && 
         (block->size + META_SIZE + block->next->size) >= aligned_size) {
         
+        remove_from_bin(block->next);
         block->size += META_SIZE + block->next->size;
         block->next = block->next->next;
         if (block->next) {
